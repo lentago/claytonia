@@ -20,10 +20,32 @@ resource "proxmox_virtual_environment_container" "worker" {
   node_name     = var.node_name
   vm_id         = each.value.vm_id
   pool_id       = var.pool_id
-  description   = "Claude Code headless runner — scheduled (cron) + triggered (inbox watcher) jobs. Code in /opt/claude-runner; inbox on NAS at /srv/jobs.\n"
   unprivileged  = true
   started       = true
   start_on_boot = true
+
+  # Notes follow the kalmia guest template (docs/guest-profiles.md § Tags and
+  # Notes). PVE keeps a CT's final newline, so the string ends in "\n".
+  description = join("\n", [
+    "**${each.key}**: Claude Code headless runner: scheduled (cron) and triggered (inbox watcher) jobs. Code in /opt/claytonia; inbox on NAS at /srv/jobs.",
+    "",
+    "- **Class / tier:** agent-worker · standard · area agents",
+    "- **Owner:** claytonia `terraform/modules/proxmox/main.tf`. Don't edit this guest live.",
+    "- **Address:** ${each.value.ip} (static, Firewalla reservation)",
+    "- **Backup:** none: excluded from `guests-weekly`, rebuildable",
+    "- **Restart:** rebuild through its Terraform trigger, never repair on the box: `terraform/README.md` § Rebuilding a worker",
+    "- **Docs:** `README.md`, `terraform/README.md`",
+    "",
+  ])
+  # Alphabetical, the order PVE stores them (kalmia terraform/profiles.tf: the
+  # provider sorts tags and ignores order in the diff, so this shows no churn).
+  tags = [
+    "area-agents",
+    "backup-none",
+    "class-agent-worker",
+    "claytonia",
+    "tier-standard",
+  ]
 
   features {
     nesting = true
@@ -31,6 +53,7 @@ resource "proxmox_virtual_environment_container" "worker" {
 
   cpu {
     cores = var.cores
+    units = 50 # batch agent work yields to pve4's services and k3s-2 (#254)
   }
 
   memory {
