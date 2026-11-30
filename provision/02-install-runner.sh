@@ -2,7 +2,7 @@
 # LEGACY / REFERENCE (2026-07-07, #54): the runner software this installs is
 # deployed by the gitops loop (bin/ + systemd/ + cron/); a from-image worker
 # gets it that way. Kept for provenance, not part of the current build path.
-# Installs the Claude job-runner (core + poller + cron surface) inside the container.
+# Installs the multi-runtime job-runner (core + poller + cron surface) inside the container.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
@@ -14,15 +14,32 @@ mkdir -p /opt/claude-runner/bin /opt/claude-runner/etc /etc/claude-runner
 install -d -o claude -g claude /home/claude/work
 
 # ---------------------------------------------------------------- run-job
+# Install runtime adapters
+install -m 755 /usr/local/bin/rt-claude /opt/claude-runner/bin/rt-claude
+install -m 755 /usr/local/bin/rt-gemini /opt/claude-runner/bin/rt-gemini
+install -m 755 /usr/local/bin/rt-codex /opt/claude-runner/bin/rt-codex
+
+# Original run-job content (now generic)
 cat > /opt/claude-runner/bin/run-job <<'RUNJOB'
 #!/usr/bin/env bash
-# run-job <jobfile> — execute ONE Claude job headless and file its output.
+# run-job <jobfile> — execute ONE job headless and file its output.
 # A jobfile is either plain text (the whole file is the prompt) or a .json spec:
-#   {"prompt":"...", "cwd":"/path", "model":"opus|sonnet|haiku", "max_turns":N, "allowed_tools":"Read Bash", "label":"name"}
+#   {"prompt":"...", "cwd":"/path", "model":"opus|sonnet|haiku", "max_turns":N, "allowed_tools":"Read Bash", "label":"name", "runtime":"claude|gemini|codex"}
 set -uo pipefail
 
 JOBS_ROOT="${JOBS_ROOT:-/srv/jobs}"
-RUNNER_ROOT=/opt/claude-runner
+RUNNER_BIN="/opt/claude-runner/bin"
+RUNTIME="${runtime:-claude}"
+
+# Select adapter based on runtime
+ADAPTER="${RUNNER_BIN}/rt-${RUNTIME}"
+if [ ! -x "${ADAPTER}" ]; then
+  echo "Error: No adapter found for runtime ${RUNTIME}" >&2
+  exit 1
+fi
+
+# Forward all parameters to the adapter
+exec "${ADAPTER}" "$@"R_ROOT=/opt/claude-runner
 CLAUDE_BIN="${CLAUDE_BIN:-/home/claude/.local/bin/claude}"
 
 # config (non-secret) then token (secret)
