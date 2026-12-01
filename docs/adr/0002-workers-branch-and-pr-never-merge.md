@@ -3,6 +3,8 @@
 **Status:** Accepted (2026-06-16; reconstructed 2026-08-13). Amended 2026-10-28 by
 [ADR-0009](0009-policy-gated-auto-merge-for-routine-prs.md): a deterministic gate may
 arm auto-merge on scheduled-routine PRs that the target repository has opted in.
+Amended 2026-11-30 (see [Amendment 2026-11-30](#amendment-2026-11-30-the-third-layer-gate-and-verdict)):
+a third layer, `agent-pr-gate` and `agent-pr-verdict`, enforces never-merge outside the worker.
 
 ## Context
 
@@ -85,3 +87,41 @@ Two later decisions reinforced it:
   guarantee against a misbehaving agent.
 - Every merged PR in this repo's history is, by construction, an agent PR a human
   signed off — the property is continuously re-proven rather than assumed.
+
+## Amendment 2026-11-30: the third layer, gate and verdict
+
+Tracked in #117 (decision A, 2026-10-30). The first two layers sit inside the
+worker's own reach: a prompt the agent can disobey and a job-end `--disable-auto`
+that races CI. The third layer sits outside the worker, in the target repository's
+branch protection, and has two parts.
+
+1. **The gate: `agent-pr-gate`**
+   ([shared-workflows#84](https://github.com/lentago/shared-workflows/issues/84), PR
+   [#94](https://github.com/lentago/shared-workflows/pull/94)). A PR authored by the
+   runner App merges only after an approving review on its current head. It also
+   reads the `cr-automerge` arm comment (only from the runner App) so a push after an
+   arm is caught. It stops a *mistaken* merge: an armed auto-merge, or a click, on a PR
+   nobody has approved. It is required on claytonia `main` and on the 17 repos whose
+   callers report it ([.github#289](https://github.com/lentago/.github/issues/289),
+   PR [#322](https://github.com/lentago/.github/pull/322)).
+2. **The verdict: `agent-pr-verdict`**. The gate App posts it, and branch protection
+   requires it by that App's integration ID. A workflow added to a PR by the runner App
+   cannot post a check under another App's ID, so it cannot fake the verdict, which the
+   gate's job-name-matched status can. It is live only on the shared-workflows pilot
+   ([shared-workflows#98](https://github.com/lentago/shared-workflows/pull/98);
+   [.github#323](https://github.com/lentago/.github/issues/323),
+   [#324](https://github.com/lentago/.github/issues/324),
+   [#326](https://github.com/lentago/.github/issues/326)). Claytonia follows once
+   [.github#319](https://github.com/lentago/.github/issues/319) rolls it out; until
+   then claytonia has the gate alone, which is the accident layer and not a boundary
+   (see PR #70 above).
+
+**Limit.** The check cannot tell the operator's approval from a local session
+approving under the same identity. `.github` ADR-0014's 2026-11-04 amendment bounds
+that by session discipline: only the Director may approve for the operator, and only
+once the review rule is met. The bound is a rule and an audit trail in the review
+body, not a check.
+
+The worker still never merges, and `main` is still advanced only by a human or by the
+operator's own agent acting under that amendment. The third layer is what makes that
+a property of the repository and not of the worker's behavior.

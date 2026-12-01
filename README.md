@@ -162,8 +162,8 @@ check, or before the head is read again just after the arm, disarms. The `.meta`
 records `automerge=armed rule=<rule> head=<sha>`, and the PR gets a comment naming the
 rule and that head. GitHub's auto-merge does not pin a commit once armed, so a push
 after that is caught only by `agent-pr-gate`, which reads the comment (only from the
-runner App) and is pending in shared-workflows#84; until it runs, such a push is not
-caught.
+runner App) and is required on `main` (shared-workflows#84; ADR-0002 amendment of
+2026-11-30). Without a fresh approval on the new head the PR cannot merge.
 
 `cr-submit` always writes the JSON form, so every job it queues carries a
 `submitter`. Hand-dropped `.txt`/`.md` jobs still work; they just have no submitter.
