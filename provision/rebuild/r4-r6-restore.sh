@@ -4,7 +4,7 @@
 # secrets, THEN attach the NAS (a fresh worker with the mount but an empty
 # token.env would claim jobs and fail them), fix the host drop-in, reboot, and
 # reinstall the transcript shipper. Runs on pve4 as root.
-#   ssh root@pve.local "ssh pve4 bash -s -- <vmid>" < provision/rebuild/r4-r6-restore.sh
+#   ssh root@192.168.139.210 bash -s -- <vmid> < provision/rebuild/r4-r6-restore.sh
 set -euo pipefail
 ID="${1:?vmid}"
 # Act only on a claytonia pool worker, never on another guest.

@@ -4,7 +4,7 @@
 # (dirty files, unpushed commits, stashes), so it can be archived as patches under
 # /srv/jobs/archive/rebuild-<host>/ before the rebuild deletes it. Runs on pve4 as
 # root; the check itself runs as claude inside the CT.
-#   ssh root@pve.local "ssh pve4 bash -s -- <vmid>" < provision/rebuild/r1-unpushed.sh
+#   ssh root@192.168.139.210 bash -s -- <vmid> < provision/rebuild/r1-unpushed.sh
 set -euo pipefail
 ID="${1:?vmid}"
 # Act only on a claytonia pool worker, never on another guest.

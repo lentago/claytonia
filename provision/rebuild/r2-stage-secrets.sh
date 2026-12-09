@@ -2,7 +2,7 @@
 # R-2 (provision/README.md § Rebuilding a worker): copy one worker's secrets to a
 # root-only dir on pve4 BEFORE its rebuild, for R-4 to restore. They never pass
 # through an agent, the NAS or git. Runs on pve4 as root. Prints names and sizes only.
-#   ssh root@pve.local "ssh pve4 bash -s -- <vmid>" < provision/rebuild/r2-stage-secrets.sh
+#   ssh root@192.168.139.210 bash -s -- <vmid> < provision/rebuild/r2-stage-secrets.sh
 set -euo pipefail
 ID="${1:?vmid}"
 # Act only on a claytonia pool worker, never on another guest.

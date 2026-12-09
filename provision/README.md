@@ -113,8 +113,10 @@ a worker). The scripts are in [`rebuild/`](rebuild/). They run from the
 workstation, one VMID at a time, through pve4:
 
 ```bash
-ssh root@pve.local "ssh pve4 bash -s -- <vmid>" < provision/rebuild/<script>
+ssh root@192.168.139.210 bash -s -- <vmid> < provision/rebuild/<script>
 ```
+
+The operator's SSH key must be authorized for root on pve4 (kalmia's `dev_host` role gives workstations a `pve4` alias for the same host).
 
 They read no secret values and print none. Each refuses a VMID that is not a
 `claude-runner*` worker in the `claytonia` pool. One worker at a time, in this order:
