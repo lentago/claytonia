@@ -4,7 +4,7 @@
 # Another worker can still win the claim race, so the gate passes only when the
 # job is DONE and this worker's journal shows the run. Otherwise it exits 1:
 # rerun it. The next worker is rebuilt only after a pass. Runs on pve4 as root.
-#   ssh root@pve.local "ssh pve4 bash -s -- <vmid>" < provision/rebuild/gate.sh
+#   ssh root@192.168.139.210 bash -s -- <vmid> < provision/rebuild/gate.sh
 set -euo pipefail
 ID="${1:?vmid}"
 # Act only on a claytonia pool worker, never on another guest.

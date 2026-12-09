@@ -2,7 +2,7 @@
 # R-3 (provision/README.md § Rebuilding a worker): stop one worker claiming jobs,
 # then wait until it holds none. The heartbeat keeps running, so the other
 # workers' reapers leave its in-flight jobs alone. Runs on pve4 as root.
-#   ssh root@pve.local "ssh pve4 bash -s -- <vmid>" < provision/rebuild/r3-drain.sh
+#   ssh root@192.168.139.210 bash -s -- <vmid> < provision/rebuild/r3-drain.sh
 set -euo pipefail
 ID="${1:?vmid}"
 # Act only on a claytonia pool worker, never on another guest.

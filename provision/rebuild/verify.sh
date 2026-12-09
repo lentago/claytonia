@@ -3,7 +3,7 @@
 # worker; first used for claytonia#65). Runs on pve4. Writes nothing to the
 # worker's disk (a throwaway HOME for the CLI version checks is removed) and
 # prints no secret values.
-#   ssh root@pve.local "ssh pve4 bash -s -- <vmid>" < provision/rebuild/verify.sh
+#   ssh root@192.168.139.210 bash -s -- <vmid> < provision/rebuild/verify.sh
 set -uo pipefail
 ID="${1:?vmid}"; fail=0
 # Act only on a claytonia pool worker, never on another guest.

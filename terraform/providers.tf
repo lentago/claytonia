@@ -1,5 +1,5 @@
 provider "proxmox" {
-  endpoint = "https://192.168.139.8:8006/"
+  endpoint = "https://192.168.139.210:8006/"
 
   # Auth: PROXMOX_VE_API_TOKEN env var (claytonia-tf@pve!terraform token,
   # ACL-scoped to /pool/claytonia) — never in code, tfvars, or CI logs.

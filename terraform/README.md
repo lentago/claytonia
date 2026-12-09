@@ -26,7 +26,7 @@ operator-run step (an RBAC grant on shared infra — deliberately not
 automated, same posture as kalmia's identity):
 
 ```bash
-ssh root@pve.local
+ssh pve4
 
 # The pool: membership is the permission boundary AND the ownership marker.
 pvesh create /pools --poolid claytonia \
