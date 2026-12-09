@@ -25,8 +25,10 @@ pool so it **cannot mutate non-pool guests**. Creating it is a one-time,
 operator-run step (an RBAC grant on shared infra — deliberately not
 automated, same posture as kalmia's identity):
 
+This and the other `ssh root@192.168.139.210` commands need the operator's SSH key authorized for root on pve4; kalmia's `dev_host` role gives workstations a `pve4` alias for the same host.
+
 ```bash
-ssh pve4
+ssh root@192.168.139.210
 
 # The pool: membership is the permission boundary AND the ownership marker.
 pvesh create /pools --poolid claytonia \
