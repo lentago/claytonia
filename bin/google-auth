@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# google-auth <client.json> <out.env> — mint the read-only Google token that
-# google-read uses (ADR-0010). Run it ONCE on a desktop with a browser, not on a
+# google-auth [--household] <client.json> <out.env> — mint the read-only Google
+# token that google-read uses (ADR-0010), or with --household the token that
+# household-act uses (ADR-0011). Run it ONCE on a desktop with a browser, not on a
 # worker: it opens Google's consent page, catches the redirect on a loopback
 # port, and writes GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN
 # to <out.env> with mode 0600. It never prints the token.
@@ -8,17 +9,25 @@
 # <client.json> is the "Desktop app" OAuth client downloaded from Google Cloud
 # (Google Auth Platform → Clients). Publish the app (Audience → In production)
 # first: a Testing-mode app's refresh tokens expire after 7 days. Scopes are
-# fixed and read-only: gmail.readonly, calendar.readonly, drive.metadata.readonly.
+# fixed. By default they are read-only: gmail.readonly, calendar.readonly,
+# drive.metadata.readonly. With --household they are gmail.send and calendar.events,
+# and a token carrying any other scope is refused.
 #
-# Then install <out.env> on every worker as /etc/claude-runner/google.env,
-# root:claude 0640 (README § Google read access), and run `google-read check`.
+# Then install <out.env> on every worker: the read token as
+# /etc/claude-runner/google.env, root:claude 0640 (README § Auth), and run
+# `google-read check`; the household token, with the household-act settings added, as
+# /etc/claude-runner/household.env, root:root 0600, and run `household-act check`.
 set -uo pipefail
-[ $# -eq 2 ] || { echo "usage: google-auth <client.json> <out.env>" >&2; exit 2; }
-exec python3 - "$@" <<'PY'
+mode="read"
+[ "${1:-}" = --household ] && { mode="household"; shift; }
+[ $# -eq 2 ] || { echo "usage: google-auth [--household] <client.json> <out.env>" >&2; exit 2; }
+exec python3 - "$mode" "$@" <<'PY'
 import base64, hashlib, http.server, json, os, secrets, sys, urllib.parse, urllib.request, webbrowser
 
-client_path, out_path = sys.argv[1], sys.argv[2]
-SCOPES = ["https://www.googleapis.com/auth/gmail.readonly",
+mode, client_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+HOUSEHOLD = ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/gmail.send"]
+SCOPES = HOUSEHOLD if mode == "household" else [
+          "https://www.googleapis.com/auth/gmail.readonly",
           "https://www.googleapis.com/auth/calendar.readonly",
           "https://www.googleapis.com/auth/drive.metadata.readonly"]
 
@@ -68,12 +77,16 @@ if "refresh_token" not in tok:
     sys.exit("google-auth: Google returned no refresh token (revoke the app's access at "
              "myaccount.google.com/permissions and run this again)")
 granted = sorted(tok.get("scope", "").split())
-if any(not s.endswith(".readonly") for s in granted if s.startswith("https://www.googleapis.com/auth/")):
+apis = [s for s in granted if s.startswith("https://www.googleapis.com/auth/")]
+if mode == "household":
+    if apis != HOUSEHOLD:
+        sys.exit("google-auth: refusing to save a household token whose scopes are not exactly gmail.send and calendar.events: %s" % " ".join(granted))
+elif any(not s.endswith(".readonly") for s in apis):
     sys.exit("google-auth: refusing to save a token with a non-read-only scope: %s" % " ".join(granted))
 
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
-    f.write("# google-read credentials (read-only scopes); minted by google-auth\n")
+    f.write("# %s credentials; minted by google-auth\n" % ("household-act (gmail.send, calendar.events)" if mode == "household" else "google-read (read-only scopes)"))
     f.write("GOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\nGOOGLE_REFRESH_TOKEN=%s\n" % (cid, secret, tok["refresh_token"]))
 os.chmod(out_path, 0o600)
 print("google-auth: wrote %s (0600). Granted scopes: %s" % (out_path, " ".join(granted)), file=sys.stderr)

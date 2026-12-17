@@ -27,6 +27,7 @@ jobs:
         bin/cr-update
         bin/google-read
         bin/google-auth
+        bin/household-act
         bin/cr-emit
         bin/gh-token
         bin/gh-credential-helper

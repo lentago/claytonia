@@ -58,12 +58,19 @@ for n in gemini.env gemini-sa.json codex.env; do
     echo "INFO runtime secret $n absent"
   fi
 done
+# The household token (ADR-0011), installed by hand: root's alone when present.
+if [ -e /etc/claude-runner/household.env ]; then
+  [ "$(stat -c '%a %U:%G' /etc/claude-runner/household.env)" = "600 root:root" ] && [ -s /etc/claude-runner/household.env ] && ok "household.env present, 600 root:root" || bad "household.env: $(stat -c '%a %U:%G %s' /etc/claude-runner/household.env)"
+  runuser -u claude -- test -r /etc/claude-runner/household.env && bad "claude can read household.env" || ok "claude cannot read household.env"
+else
+  echo "INFO household.env absent"
+fi
 # The token broker (#177): sudo grants claude exactly the broker, claude mints through
 # it, cannot read the key, and cr-harden has nothing to report.
 rule=$(grep -v '^#' /etc/sudoers.d/claude 2>/dev/null)
-[ "$rule" = "claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token" ] && ok "sudoers: only the broker rule" || bad "sudoers: $rule"
+[ "$rule" = "claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token, /opt/claude-runner/bin/household-act" ] && ok "sudoers: only the two brokers (#177, ADR-0011)" || bad "sudoers: $rule"
 g=$(sudo -l -U claude | sed -n '/may run/,$p' | sed 1d | xargs)
-[ "$g" = "(root) NOPASSWD: /opt/claude-runner/bin/gh-token" ] && ok "sudo -l -U claude: only the broker" || bad "sudo -l -U claude: $g"
+[ "$g" = "(root) NOPASSWD: /opt/claude-runner/bin/gh-token, /opt/claude-runner/bin/household-act" ] && ok "sudo -l -U claude: only the two brokers" || bad "sudo -l -U claude: $g"
 t=$(runuser -u claude -- bash -lc 'gh-token --access read lentago/claytonia' 2>/dev/null); [ "${t:0:4}" = ghs_ ] && ok "claude mints through the broker" || bad "claude cannot mint"
 runuser -u claude -- test -r /etc/claude-runner/gh-app.pem && bad "claude can read the App key" || ok "claude cannot read the App key"
 runuser -u claude -- sudo -n true 2>/dev/null && bad "claude has other root" || ok "claude has no other root"

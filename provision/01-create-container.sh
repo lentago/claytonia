@@ -32,9 +32,10 @@ echo "NODE_OK"
 
 echo ">>> creating claude user"
 id claude >/dev/null 2>&1 || useradd -m -s /bin/bash claude
-# One rule: the GitHub App token broker as root, nothing else (#177). bin/cr-harden
+# One rule, two commands: the GitHub App token broker and the household broker
+# (ADR-0011), as root, nothing else (#177). bin/cr-harden
 # holds this on every worker; kalmia's substrate.sh writes the same line.
-echo "claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token" > /etc/sudoers.d/claude
+echo "claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token, /opt/claude-runner/bin/household-act" > /etc/sudoers.d/claude
 chmod 440 /etc/sudoers.d/claude
 visudo -cqf /etc/sudoers.d/claude
 echo "USER_OK"

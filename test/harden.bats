@@ -7,7 +7,8 @@
 
 load test_helper
 
-RULE_LINE='claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token'
+RULE_LINE='claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token, /opt/claude-runner/bin/household-act'
+GRANT_LINE='(root) NOPASSWD: /opt/claude-runner/bin/gh-token, /opt/claude-runner/bin/household-act'
 
 sudo_list() { # <grant line>... — what `sudo -l -U claude` prints for these grants
   printf 'Matching Defaults entries for claude on claude-runner:\n    env_reset, mail_badpass, use_pty\n\n'
@@ -23,10 +24,11 @@ setup() {
   chmod 755 "$TEST_TMP" "$CR_HARDEN_RUNNER_DIR" "$CR_HARDEN_RUNNER_DIR/bin"
   install -m 755 /dev/null "$CR_HARDEN_RUNNER_DIR/bin/gh-token"
   install -m 755 /dev/null "$CR_HARDEN_RUNNER_DIR/bin/cr-harden"
+  install -m 755 /dev/null "$CR_HARDEN_RUNNER_DIR/bin/household-act"
   export CR_HARDEN_OWNER="$(id -un):$(id -gn)"
   export CR_HARDEN_STATE="$TEST_TMP/notes"
   export CR_HARDEN_GEMINI_DIR="$TEST_TMP/gemini-cli"
-  export CR_HARDEN_SUDO_LIST="$TEST_TMP/sudo-l"; sudo_list "(root) NOPASSWD: /opt/claude-runner/bin/gh-token" > "$CR_HARDEN_SUDO_LIST"
+  export CR_HARDEN_SUDO_LIST="$TEST_TMP/sudo-l"; sudo_list "$GRANT_LINE" > "$CR_HARDEN_SUDO_LIST"
   mkdir -p "$TEST_TMP/bin"
   printf '#!/usr/bin/env bash\nexit "${FAKE_VISUDO_RC:-0}"\n' > "$TEST_TMP/bin/visudo"; chmod +x "$TEST_TMP/bin/visudo"
   export CR_HARDEN_VISUDO="$TEST_TMP/bin/visudo"
@@ -116,14 +118,26 @@ no_temp_left() { [ "$(ls -A "$CR_HARDEN_SUDOERS_D")" = claude ]; }
 }
 
 @test "a grant beyond the broker is reported once, with what sudo listed" {
-  sudo_list "(root) NOPASSWD: /opt/claude-runner/bin/gh-token" "(ALL : ALL) ALL" > "$CR_HARDEN_SUDO_LIST"
+  sudo_list "$GRANT_LINE" "(ALL : ALL) ALL" > "$CR_HARDEN_SUDO_LIST"
   harden; harden
-  [ "$(grep -c 'sudo grants claude more or less than the token broker' "$FAKE_SYSTEMD_CAT_LOG")" -eq 1 ]
+  [ "$(grep -c 'sudo grants claude more or less than the two brokers' "$FAKE_SYSTEMD_CAT_LOG")" -eq 1 ]
   grep -q '(ALL : ALL) ALL' "$FAKE_SYSTEMD_CAT_LOG"
-  sudo_list "(root) NOPASSWD: /opt/claude-runner/bin/gh-token" > "$CR_HARDEN_SUDO_LIST"
+  sudo_list "$GRANT_LINE" > "$CR_HARDEN_SUDO_LIST"
   : > "$FAKE_SYSTEMD_CAT_LOG"
   harden
   [ ! -s "$FAKE_SYSTEMD_CAT_LOG" ]
+}
+
+@test "the old one-broker grant is reported: the household broker would not work (ADR-0011)" {
+  sudo_list "(root) NOPASSWD: /opt/claude-runner/bin/gh-token" > "$CR_HARDEN_SUDO_LIST"
+  harden
+  grep -q 'sudo grants claude more or less than the two brokers' "$FAKE_SYSTEMD_CAT_LOG"
+}
+
+@test "the household token's file becomes the owner's alone, like the App key (ADR-0011)" {
+  printf 'BRIEF_TO=a@example.com\n' > "$CR_HARDEN_APP_DIR/household.env"; chmod 640 "$CR_HARDEN_APP_DIR/household.env"
+  harden
+  [ "$(mode "$CR_HARDEN_APP_DIR/household.env")" = 600 ]
 }
 
 @test "no grant at all is reported too: the broker would not work" {

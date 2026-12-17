@@ -15,8 +15,9 @@ install -d -m 700 "$D"
 for f in token.env gh-app.env gh-app.pem google.env; do
   pct pull "$ID" "/etc/claude-runner/$f" "$D/$f"
 done
-# The peer-runtime credentials (#166) are staged when the worker has them.
-for f in gemini.env gemini-sa.json codex.env; do
+# The peer-runtime credentials (#166) and the household token (ADR-0011) are staged
+# when the worker has them.
+for f in gemini.env gemini-sa.json codex.env household.env; do
   if pct exec "$ID" -- test -e "/etc/claude-runner/$f"; then
     pct pull "$ID" "/etc/claude-runner/$f" "$D/$f"
   else
