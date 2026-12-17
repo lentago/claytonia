@@ -493,7 +493,8 @@ owned by kalmia's Terraform, not this repo's — products own their own capacity
   title prefixes allowed. No job can read it. Jobs reach it through
   `household-act`, which runs itself as root through the same sudoers rule as
   `gh-token` and does two things: `send-brief` (today's brief, to the configured
-  recipients, once a day, checked against Sent mail) and `add-event` (one calendar,
+  recipients, once a day, checked against Sent mail, with nothing in it that a mail
+  client would fetch) and `add-event` (one calendar,
   allowed titles, no guests, no notices, a few a day). `household-act check` shows
   the token's scopes and today's counts without naming any address.
 

@@ -76,6 +76,17 @@ brief() { printf '{"html": "%s", "text": "%s"}' "${1:-<table><tr><td>Today</td><
   [ ! -e "$HOUSEHOLD_ACT_DRY_RUN" ]
 }
 
+@test "refuses anything a mail client would fetch: images, SVG, links to styles, url() and src" {
+  for h in '<img src=x>' '<table><tr><td><svg></svg></td></tr></table>' '<table style=x><tr><td style=\"background-image:url(x)\">a</td></tr></table>' \
+           '<table background=x></table>' '<link rel=stylesheet href=x>' '<meta http-equiv=refresh content=0>' '<style>@import x;</style>'; do
+    run bash -c "printf '{\"html\": \"%s\", \"text\": \"x\"}' '$h' | '$REPO_ROOT/bin/household-act' send-brief"
+    [ "$status" -eq 2 ] || { echo "accepted: $h"; return 1; }
+  done
+  run bash -c "printf '%s' '{\"html\": \"<table><tr><td style=\\\"background-color:#1b4332\\\">ok</td></tr></table>\", \"text\": \"x\"}' | '$REPO_ROOT/bin/household-act' send-brief"
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOUSEHOLD_ACT_DRY_RUN" ] || grep -q 'background-color' "$HOUSEHOLD_ACT_DRY_RUN"
+}
+
 @test "a config with no recipients, or too many, is refused" {
   sed -i '/^BRIEF_TO=/d' "$HOUSEHOLD_ACT_ENV"
   run bash -c "$(declare -f brief); brief | '$REPO_ROOT/bin/household-act' send-brief"
@@ -139,6 +150,14 @@ add() { ev "$@" | "$REPO_ROOT/bin/household-act" add-event; }
          {"summary": "Legacy Practice", "start": "2026-12-21T15:00:00Z", "added_on": "2026-12-18"}]' > "$HOUSEHOLD_ACT_EVENTS"
   run add "Legacy Practice" 2026-12-22T10:00:00-05:00 2026-12-22T11:00:00-05:00
   [ "$status" -eq 7 ]
+}
+
+@test "outside the tests' own config, it always goes through sudo, even when the token's file is readable" {
+  unset HOUSEHOLD_ACT_ENV
+  printf '#!/usr/bin/env bash\necho via-sudo > "%s/sudo-args"\n' "$TEST_TMP" > "$TEST_TMP/sudo"; chmod +x "$TEST_TMP/sudo"
+  HOUSEHOLD_ACT_SUDO="$TEST_TMP/sudo" run mail check
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TEST_TMP/sudo-args")" = via-sudo ]
 }
 
 @test "the agent user, unable to read the config, goes through sudo to the fixed path with only the command" {

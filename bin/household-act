@@ -15,8 +15,13 @@
 #   send-brief  choose a recipient, a sender, a subject or a date. The recipients come
 #               from the config; the subject is "<BRIEF_SUBJECT> — <Weekday, Month D>"
 #               for today in BRIEF_TZ. A second brief for the same day is refused
-#               (exit 6), checked against the account's own Sent mail, so it holds
-#               across every worker.
+#               (exit 6), checked against the account's own Sent mail, so a rerun on
+#               any worker sees an earlier send. Two sends racing within the same
+#               seconds could both pass; the scheduler queues each run once, so that
+#               takes a second copy of a run already sending. The HTML may carry no
+#               script, style, form, frame, image, media, SVG or meta tag, and no
+#               src, srcset, background, poster, url() or @import, so opening the
+#               brief fetches nothing from anywhere.
 #   add-event   write anywhere but CAL_ID, invite anyone, notify anyone, change or
 #               delete an event, or add one whose title does not start with a prefix
 #               the config allows. The event must start between now and 120 days out
@@ -66,14 +71,17 @@ case "${1:-}" in
 esac
 [ $# -eq 1 ] || { echo "household-act: $1 takes no arguments" >&2; exit 2; }
 
-# The agent user: the config is there but not ours to read, so run as root.
-if [ "$EUID" -ne 0 ] && [ -e "$CONF" ] && [ ! -r "$CONF" ]; then
+# Not root: always run as root through sudo, never in-process, so a mode that has
+# drifted (cr-harden repairs it within a minute) still never hands a job the token.
+# Only the tests, which name their own config, run in-process, and only while it is
+# readable.
+if [ "$EUID" -ne 0 ] && { [ -z "${HOUSEHOLD_ACT_ENV:-}" ] || [ ! -r "$CONF" ]; }; then
   exec "${HOUSEHOLD_ACT_SUDO:-sudo}" -n "$SELF" "$1"
 fi
 
 # The program goes in -c, not on stdin: send-brief and add-event read their input there.
 PYSRC="$(cat <<'PY'
-import base64, datetime, json, os, sys, urllib.error, urllib.parse, urllib.request
+import base64, datetime, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 from email.utils import formataddr, getaddresses
 from zoneinfo import ZoneInfo
@@ -88,6 +96,8 @@ SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 CAL_BASE = "https://www.googleapis.com/calendar/v3/calendars/"
 GET_BASES = ("https://gmail.googleapis.com/gmail/v1/users/me/", CAL_BASE, "https://oauth2.googleapis.com/tokeninfo")
 HTML_CAP, TEXT_CAP = 400_000, 60_000
+BANNED = [r"<(script|style|form|i?frame|img|image|svg|object|embed|video|audio|source|picture|link|meta|base)\b",
+          r"\b(src|srcset|background|poster|lowsrc|dynsrc)\s*=", r"url\s*\(", r"@import"]
 MARK = "claytonia_household_act"
 
 def die(msg, code=1):
@@ -240,8 +250,13 @@ if cmd == "send-brief":
     if len(html) > HTML_CAP or len(text) > TEXT_CAP:
         die("message too large (html cap %d, text cap %d characters)" % (HTML_CAP, TEXT_CAP), 2)
     low = html.lower()
-    if not low.lstrip().startswith("<") or any(t in low for t in ("<script", "<form", "<iframe")):
-        die("html must be markup, with no script, form or iframe", 2)
+    if not low.lstrip().startswith("<"):
+        die("html must be markup", 2)
+    # Nothing that makes a mail client fetch or run anything: a planted instruction
+    # in the mail the job reads could otherwise put data into an image URL.
+    banned = [t for t in BANNED if re.search(t, low)]
+    if banned:
+        die("html may not contain %s: the brief must open without fetching anything" % ", ".join(banned), 2)
     if already_sent():
         die("today's brief (%s) is already in Sent; not sending it again" % subject, 6)
     msg = EmailMessage()

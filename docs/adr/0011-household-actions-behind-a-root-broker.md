@@ -41,8 +41,12 @@ configured recipients, and add an event to one calendar under allowed titles.**
   recipients come from `BRIEF_TO` in the root file. The subject is
   `<BRIEF_SUBJECT> — <Weekday, Month D>` for today in `BRIEF_TZ`. A second
   brief on the same day is refused, checked against the account's own Sent mail
-  through the ADR-0010 read token, so the limit holds across every worker. If
-  that check cannot run, nothing is sent.
+  through the ADR-0010 read token, so a rerun on any worker sees an earlier
+  send. If that check cannot run, nothing is sent. The HTML may hold no script,
+  style, form, frame, image, media, SVG, link or meta tag, and no `src`,
+  `srcset`, `background`, `poster`, `url()` or `@import`, so opening the brief
+  fetches nothing: a planted instruction cannot hide mail contents in an image
+  address.
 - **`add-event`** writes only to `CAL_ID`. The title must start with one of the
   prefixes in `CAL_TITLES`. The event has no guests and sends no notifications.
   It must start between now and 120 days out and last at most four hours. An
@@ -74,7 +78,15 @@ configured recipients, and add an event to one calendar under allowed titles.**
   event. What a planted instruction can do is bounded: the brief goes only to the
   configured household addresses, once a day; an event lands only on one calendar,
   under an allowed title, without guests, a few a day at most. It can still put
-  misleading text in that one brief or those events.
+  misleading text in that one brief or those events, and a link in the brief
+  could carry data out if someone in the household clicks it.
+- The once-a-day and duplicate-event checks read before they write, with no
+  lock. Two calls racing within the same seconds could both pass. The scheduler
+  queues each run once (`mkdir` claim), so that takes a second copy of a run
+  already sending, such as a requeue of a run that died mid-send; the next
+  rerun sees the earlier send in Sent mail and stops.
+- As the agent user, `household-act` always goes through sudo. It never reads the
+  token itself, even if the file's mode drifts before `cr-harden` repairs it.
 - Revoking is one click at myaccount.google.com/permissions, or deleting the line
   from the root file. Removing `CAL_TITLES` alone stops all calendar writes.
 - A rebuilt worker needs `household.env` like its other secrets (the rebuild
