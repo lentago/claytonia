@@ -80,7 +80,10 @@ configured recipients, and add an event to one calendar under allowed titles.**
   configured household addresses, once a day; an event lands only on one calendar,
   under an allowed title, without guests, a few a day at most. It can still put
   misleading text in that one brief or those events, and a link in the brief
-  could carry data out if someone in the household clicks it.
+  could carry data out if someone in the household clicks it. Because the
+  once-a-day limit counts any brief sent that day, a job that sends first also
+  blocks the real brief until the next morning; the household then sees that
+  day's brief is wrong or missing, and the fix is to find the job that sent it.
 - The once-a-day, duplicate-event and daily-cap checks read before they write,
   with no lock. Two calls racing within the same seconds could both pass. For
   the brief, the scheduler queues each run once (`mkdir` claim), so that takes a
