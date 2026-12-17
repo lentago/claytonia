@@ -19,15 +19,19 @@
 #               any worker sees an earlier send. Two sends racing within the same
 #               seconds could both pass; the scheduler queues each run once, so that
 #               takes a second copy of a run already sending. The HTML may carry no
-#               script, style, form, frame, image, media, SVG or meta tag, and no
-#               src, srcset, background, poster, url() or @import, so opening the
-#               brief fetches nothing from anywhere.
+#               script, style, form, frame, image, media, SVG, link or meta tag, no
+#               fetching attribute (src, srcset, background, poster and the like) or
+#               event handler, no style naming a resource (url(), image-set and the
+#               like, read after entities are decoded), no @import and no comment,
+#               so opening the brief fetches nothing from anywhere.
 #   add-event   write anywhere but CAL_ID, invite anyone, notify anyone, change or
 #               delete an event, or add one whose title does not start with a prefix
 #               the config allows. The event must start between now and 120 days out
 #               and last at most 4 hours. An event with the same title and start
 #               already there is refused (exit 6), and so is the (CAL_MAX_PER_DAY+1)th
-#               event added on one day (exit 7). Each event it adds carries a private
+#               event added on one day (exit 7). Like the brief's check, these read
+#               before they write: two calls racing within the same seconds could
+#               both pass, which costs at most an extra event on that one calendar. Each event it adds carries a private
 #               property naming it and the day, which is how both checks see it.
 # The only requests that change anything are those two POSTs; every other call is a
 # GET or the token refresh.
@@ -81,7 +85,7 @@ fi
 
 # The program goes in -c, not on stdin: send-brief and add-event read their input there.
 PYSRC="$(cat <<'PY'
-import base64, datetime, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+import base64, datetime, html.parser, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 from email.utils import formataddr, getaddresses
 from zoneinfo import ZoneInfo
@@ -96,8 +100,33 @@ SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 CAL_BASE = "https://www.googleapis.com/calendar/v3/calendars/"
 GET_BASES = ("https://gmail.googleapis.com/gmail/v1/users/me/", CAL_BASE, "https://oauth2.googleapis.com/tokeninfo")
 HTML_CAP, TEXT_CAP = 400_000, 60_000
-BANNED = [r"<(script|style|form|i?frame|img|image|svg|object|embed|video|audio|source|picture|link|meta|base)\b",
-          r"\b(src|srcset|background|poster|lowsrc|dynsrc)\s*=", r"url\s*\(", r"@import"]
+BANNED_TAGS = {"script", "style", "form", "iframe", "frame", "frameset", "img", "image", "svg", "math", "object",
+               "embed", "video", "audio", "source", "track", "picture", "link", "meta", "base", "input", "button"}
+FETCH_ATTRS = {"src", "srcset", "background", "poster", "lowsrc", "dynsrc", "data", "codebase", "action",
+               "formaction", "xlink:href", "ping", "longdesc", "cite", "usemap", "profile"}
+
+class Fetches(html.parser.HTMLParser):
+    """Collects everything in the HTML that a mail client could fetch on open. The
+    parser decodes entities in attribute values first, so an encoded url( is seen
+    as one; a style value is then refused on any CSS that can name a resource."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True); self.found = []
+    def handle_starttag(self, tag, attrs):
+        self._tag(tag, attrs)
+    def handle_startendtag(self, tag, attrs):
+        self._tag(tag, attrs)
+    def _tag(self, tag, attrs):
+        if tag in BANNED_TAGS:
+            self.found.append("<%s>" % tag)
+        for k, v in attrs:
+            if k in FETCH_ATTRS or k.startswith("on"):
+                self.found.append("%s=" % k)
+            if k == "style" and v:
+                css = re.sub(r"\s+", "", v.lower())
+                if any(t in css for t in ("url(", "image", "@", "\\", "expression", "//", "attr(")):
+                    self.found.append("style with %r" % v[:60])
+    def handle_decl(self, decl):
+        pass
 MARK = "claytonia_household_act"
 
 def die(msg, code=1):
@@ -233,7 +262,8 @@ def emit(obj):
 
 if cmd == "check":
     out = {"subject_today": subject, "recipients": len(recipients()) if conf.get("BRIEF_TO") else 0,
-           "brief_sent_today": already_sent(), "calendar": cal_id, "title_prefixes": len(titles),
+           "brief_sent_today": already_sent(), "calendar": "primary" if cal_id == "primary" else "configured",
+           "title_prefixes": len(titles),
            "events_added_today": len(added_today()), "events_cap": cap}
     if not DRY:
         tok = token(conf, "act")
@@ -254,9 +284,11 @@ if cmd == "send-brief":
         die("html must be markup", 2)
     # Nothing that makes a mail client fetch or run anything: a planted instruction
     # in the mail the job reads could otherwise put data into an image URL.
-    banned = [t for t in BANNED if re.search(t, low)]
-    if banned:
-        die("html may not contain %s: the brief must open without fetching anything" % ", ".join(banned), 2)
+    f = Fetches(); f.feed(html); f.close()
+    if "@import" in low or "<!--" in low:
+        f.found.append("@import or an HTML comment")
+    if f.found:
+        die("html may not contain %s: the brief must open without fetching anything" % ", ".join(sorted(set(f.found))[:8]), 2)
     if already_sent():
         die("today's brief (%s) is already in Sent; not sending it again" % subject, 6)
     msg = EmailMessage()

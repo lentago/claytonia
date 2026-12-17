@@ -78,7 +78,9 @@ brief() { printf '{"html": "%s", "text": "%s"}' "${1:-<table><tr><td>Today</td><
 
 @test "refuses anything a mail client would fetch: images, SVG, links to styles, url() and src" {
   for h in '<img src=x>' '<table><tr><td><svg></svg></td></tr></table>' '<table style=x><tr><td style=\"background-image:url(x)\">a</td></tr></table>' \
-           '<table background=x></table>' '<link rel=stylesheet href=x>' '<meta http-equiv=refresh content=0>' '<style>@import x;</style>'; do
+           '<table background=x></table>' '<link rel=stylesheet href=x>' '<meta http-equiv=refresh content=0>' '<style>@import x;</style>' \
+           '<td style=\"background-image:u&#114;l(x)\">a</td>' '<td style=\"background-image:image-set(x 1x)\">a</td>' \
+           '<td style=\"b:u\\\\72 l(x)\">a</td>' '<td onclick=x>a</td>' '<!-- x -->'; do
     run bash -c "printf '{\"html\": \"%s\", \"text\": \"x\"}' '$h' | '$REPO_ROOT/bin/household-act' send-brief"
     [ "$status" -eq 2 ] || { echo "accepted: $h"; return 1; }
   done
@@ -102,6 +104,7 @@ brief() { printf '{"html": "%s", "text": "%s"}' "${1:-<table><tr><td>Today</td><
   [ "$(jq -r .recipients <<<"$output")" = 2 ]
   [ "$(jq -r .brief_sent_today <<<"$output")" = false ]
   [ "$(jq -r .title_prefixes <<<"$output")" = 2 ]
+  [ "$(jq -r .calendar <<<"$output")" = primary ]
   [[ "$output" != *example.com* ]]
 }
 
