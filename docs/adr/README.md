@@ -33,3 +33,4 @@ they were weighed historically.
 | [0008](0008-context-ledger-lives-outside-the-fleet.md) | The context ledger lives outside the fleet it audits *(retired 2026-09-21)* | 2026-08-09 |
 | [0009](0009-policy-gated-auto-merge-for-routine-prs.md) | Policy-gated auto-merge for scheduled routine PRs (amends 0002) | 2026-10-28 |
 | [0010](0010-read-only-google-credential-on-workers.md) | A read-only Google credential on the workers | 2026-10-28 |
+| [0011](0011-household-actions-behind-a-root-broker.md) | Household actions (one daily brief email, calendar events) go through a root broker with fixed limits | 2026-12-17 |

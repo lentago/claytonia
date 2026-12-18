@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+# household-act — the only things a job may do as the maintainer in Google, each
+# bounded by code rather than by the prompt (ADR-0011): send the daily brief to the
+# household, and add an event to the maintainer's calendar.
+#
+#   household-act check        the token's scopes, how many recipients and title
+#                              prefixes the config names, whether today's brief has
+#                              gone, and how many events were added today
+#   household-act send-brief   read {"html": "...", "text": "..."} on stdin; send it
+#                              as today's brief
+#   household-act add-event    read {"title", "start", "end", "location"?,
+#                              "description"?} on stdin; add it to the calendar
+#
+# What it will not do, whatever the caller asks:
+#   send-brief  choose a recipient, a sender, a subject or a date. The recipients come
+#               from the config; the subject is "<BRIEF_SUBJECT> — <Weekday, Month D>"
+#               for today in BRIEF_TZ. A second brief for the same day is refused
+#               (exit 6), checked against the account's own Sent mail, so a rerun on
+#               any worker sees an earlier send. Two sends racing within the same
+#               seconds could both pass; the scheduler queues each run once, so that
+#               takes a second copy of a run already sending. The HTML may carry no
+#               script, style, form, frame, image, media, SVG, link or meta tag, no
+#               fetching attribute (src, srcset, background, poster and the like) or
+#               event handler, no style naming a resource (url(), image-set and the
+#               like, read after entities are decoded), no @import and no comment,
+#               so opening the brief fetches nothing from anywhere.
+#   add-event   write anywhere but CAL_ID, invite anyone, notify anyone, change or
+#               delete an event, or add one whose title does not start with a prefix
+#               the config allows. The event must start between now and 120 days out
+#               and last at most 4 hours. An event with the same title and start
+#               already there is refused (exit 6), and so is the (CAL_MAX_PER_DAY+1)th
+#               event added on one day (exit 7). Like the brief's check, these read
+#               before they write: two calls racing within the same seconds could
+#               both pass, which costs at most an extra event on that one calendar. Each event it adds carries a private
+#               property naming it and the day, which is how both checks see it.
+# The only requests that change anything are those two POSTs; every other call is a
+# GET or the token refresh.
+#
+# The token is root's (as gh-token's App key is, #177). Run as the agent user, which
+# cannot read it, this script runs itself again as root through the sudoers rule that
+# cr-harden holds (`claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token,
+# /opt/claude-runner/bin/household-act`). Input goes on stdin, never as a path, so
+# root never opens a file the caller names. As root nothing from the caller is
+# trusted: the seams below are ignored and PATH and HOME are fixed.
+#
+# Config: /etc/claude-runner/household.env, root:root 0600, parsed, never sourced:
+#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN  minted by
+#       `google-auth --household`: gmail.send and calendar.events, nothing else
+#   BRIEF_TO         comma-separated addresses, the whole and only recipient list
+#   BRIEF_SUBJECT    the subject's fixed part (default "Family Brief")
+#   BRIEF_TZ         the zone "today" is read in (default America/New_York)
+#   CAL_ID           the one calendar events go on (default primary)
+#   CAL_TITLES       allowed title prefixes, separated by "|"; none means no events
+#   CAL_MAX_PER_DAY  events it may add in one day (default 8)
+# The Sent check reads mail with google-read's read-only token
+# (/etc/claude-runner/google.env, ADR-0010). Without it the check fails closed.
+#
+# Seams for the tests, honoured only when not root: HOUSEHOLD_ACT_ENV,
+# HOUSEHOLD_ACT_READ_ENV, HOUSEHOLD_ACT_SUDO, HOUSEHOLD_ACT_NOW (ISO time),
+# HOUSEHOLD_ACT_DRY_RUN (a file: write what would be sent there and send nothing),
+# HOUSEHOLD_ACT_SENT (a file of Sent subjects, one a line) and HOUSEHOLD_ACT_EVENTS
+# (a JSON list of {"summary", "start", "added_on"} standing in for the calendar).
+set -uo pipefail
+SELF=/opt/claude-runner/bin/household-act   # the path the sudoers rule names
+if [ "$EUID" -eq 0 ]; then
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root; export PATH HOME
+  CONF=/etc/claude-runner/household.env
+else
+  CONF="${HOUSEHOLD_ACT_ENV:-/etc/claude-runner/household.env}"
+fi
+
+case "${1:-}" in
+  check|send-brief|add-event) ;;
+  *) echo "usage: household-act {check|send-brief|add-event} (input is JSON on stdin; see the header)" >&2; exit 2 ;;
+esac
+[ $# -eq 1 ] || { echo "household-act: $1 takes no arguments" >&2; exit 2; }
+
+# Not root: always run as root through sudo, never in-process, so a mode that has
+# drifted (cr-harden repairs it within a minute) still never hands a job the token.
+# Only the tests, which name their own config, run in-process, and only while it is
+# readable.
+if [ "$EUID" -ne 0 ] && { [ -z "${HOUSEHOLD_ACT_ENV:-}" ] || [ ! -r "$CONF" ]; }; then
+  exec "${HOUSEHOLD_ACT_SUDO:-sudo}" -n "$SELF" "$1"
+fi
+
+# The program goes in -c, not on stdin: send-brief and add-event read their input there.
+PYSRC="$(cat <<'PY'
+import base64, datetime, html.parser, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+from email.message import EmailMessage
+from email.utils import formataddr, getaddresses
+from zoneinfo import ZoneInfo
+
+cmd, CONF = sys.argv[1], sys.argv[2]
+ROOT = os.geteuid() == 0
+seam = (lambda k: None) if ROOT else os.environ.get
+READ_ENV = seam("HOUSEHOLD_ACT_READ_ENV") or "/etc/claude-runner/google.env"
+DRY = seam("HOUSEHOLD_ACT_DRY_RUN")
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+CAL_BASE = "https://www.googleapis.com/calendar/v3/calendars/"
+GET_BASES = ("https://gmail.googleapis.com/gmail/v1/users/me/", CAL_BASE, "https://oauth2.googleapis.com/tokeninfo")
+HTML_CAP, TEXT_CAP = 400_000, 60_000
+BANNED_TAGS = {"script", "style", "form", "iframe", "frame", "frameset", "img", "image", "svg", "math", "object",
+               "embed", "video", "audio", "source", "track", "picture", "link", "meta", "base", "input", "button"}
+FETCH_ATTRS = {"src", "srcset", "background", "poster", "lowsrc", "dynsrc", "data", "codebase", "action",
+               "formaction", "xlink:href", "ping", "longdesc", "cite", "usemap", "profile"}
+
+class Fetches(html.parser.HTMLParser):
+    """Collects everything in the HTML that a mail client could fetch on open. The
+    parser decodes entities in attribute values first, so an encoded url( is seen
+    as one; a style value is then refused on any CSS that can name a resource."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True); self.found = []
+    def handle_starttag(self, tag, attrs):
+        self._tag(tag, attrs)
+    def handle_startendtag(self, tag, attrs):
+        self._tag(tag, attrs)
+    def _tag(self, tag, attrs):
+        if tag in BANNED_TAGS:
+            self.found.append("<%s>" % tag)
+        for k, v in attrs:
+            if k in FETCH_ATTRS or k.startswith("on"):
+                self.found.append("%s=" % k)
+            if k == "style" and v:
+                css = re.sub(r"\s+", "", v.lower())
+                if any(t in css for t in ("url(", "image", "@", "\\", "expression", "//", "attr(")):
+                    self.found.append("style with %r" % v[:60])
+    def handle_decl(self, decl):
+        pass
+MARK = "claytonia_household_act"
+
+def die(msg, code=1):
+    print("household-act: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+def parse(path, required):
+    vals = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    vals[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError as e:
+        die("cannot read %s (%s)" % (path, e.strerror), 3)
+    missing = [k for k in required if not vals.get(k)]
+    if missing:
+        die("%s lacks %s" % (path, ", ".join(missing)), 3)
+    return vals
+
+KEYS = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN")
+conf = parse(CONF, KEYS)
+tz = ZoneInfo(conf.get("BRIEF_TZ") or "America/New_York")
+now = datetime.datetime.fromisoformat(seam("HOUSEHOLD_ACT_NOW")).astimezone(tz) if seam("HOUSEHOLD_ACT_NOW") \
+    else datetime.datetime.now(tz)
+today = now.date().isoformat()
+subject = "%s — %s, %s %d" % (conf.get("BRIEF_SUBJECT") or "Family Brief", now.strftime("%A"), now.strftime("%B"), now.day)
+cal_id = conf.get("CAL_ID") or "primary"
+titles = [t.strip() for t in (conf.get("CAL_TITLES") or "").split("|") if t.strip()]
+try:
+    cap = int(conf.get("CAL_MAX_PER_DAY") or 8)
+except ValueError:
+    die("CAL_MAX_PER_DAY in %s is not a number" % CONF, 3)
+
+def recipients():
+    to = [a for _, a in getaddresses([conf.get("BRIEF_TO", "")]) if "@" in a]
+    if not to or len(to) > 10:
+        die("BRIEF_TO in %s must name between 1 and 10 addresses" % CONF, 3)
+    return to
+
+_tok = {}
+def token(c, name):
+    if name in _tok:
+        return _tok[name]
+    body = urllib.parse.urlencode({"client_id": c["GOOGLE_CLIENT_ID"], "client_secret": c["GOOGLE_CLIENT_SECRET"],
+                                   "refresh_token": c["GOOGLE_REFRESH_TOKEN"], "grant_type": "refresh_token"}).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(TOKEN_URL, data=body), timeout=30) as r:
+            _tok[name] = json.load(r)["access_token"]
+            return _tok[name]
+    except urllib.error.HTTPError as e:
+        die("token refresh failed (HTTP %d): %s" % (e.code, e.read().decode("utf-8", "replace")[:300]), 4)
+    except (urllib.error.URLError, KeyError, ValueError) as e:
+        die("token refresh failed: %s" % e, 4)
+
+def call(tok, url, params=None, post=None):
+    if post is None and not url.startswith(GET_BASES):
+        die("refusing a request outside the allowed endpoints: %s" % url)
+    if post is not None and url != SEND_URL and url != CAL_BASE + urllib.parse.quote(cal_id, safe="") + "/events?sendUpdates=none":
+        die("refusing a write outside the two allowed: %s" % url)
+    if params:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
+    headers = {"Authorization": "Bearer " + tok}
+    data = None
+    if post is not None:
+        data = json.dumps(post).encode(); headers["Content-Type"] = "application/json"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=60) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        die("%s %s -> HTTP %d: %s" % ("POST" if data else "GET", url.split("?")[0], e.code,
+                                       e.read().decode("utf-8", "replace")[:300]), 5)
+    except urllib.error.URLError as e:
+        die("%s failed: %s" % (url.split("?")[0], e), 5)
+
+def already_sent():
+    """True when the account's Sent mail holds a message with today's exact subject."""
+    fake = seam("HOUSEHOLD_ACT_SENT")
+    if fake is not None:
+        try:
+            with open(fake, encoding="utf-8") as f:
+                return subject in (l.rstrip("\n") for l in f)
+        except OSError:
+            return False
+    rtok = token(parse(READ_ENV, KEYS), "read")
+    q = 'in:sent subject:"%s" newer_than:3d' % subject.split(" — ")[-1]
+    page = call(rtok, "https://gmail.googleapis.com/gmail/v1/users/me/messages", {"q": q, "maxResults": 20})
+    for m in page.get("messages", []):
+        msg = call(rtok, "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + m["id"],
+                   {"format": "metadata", "metadataHeaders": ["Subject"]})
+        for h in (msg.get("payload") or {}).get("headers", []):
+            if h.get("name", "").lower() == "subject" and h.get("value") == subject:
+                return True
+    return False
+
+def events(params):
+    """Events on CAL_ID as {"summary", "start", "added_on"}; the fake list in the tests."""
+    fake = seam("HOUSEHOLD_ACT_EVENTS")
+    if fake is not None:
+        try:
+            with open(fake, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return []
+    page = call(token(conf, "act"), CAL_BASE + urllib.parse.quote(cal_id, safe="") + "/events",
+                dict(params, singleEvents="true", maxResults=250))
+    out = []
+    for e in page.get("items", []):
+        st = (e.get("start") or {})
+        out.append({"summary": e.get("summary", ""), "start": st.get("dateTime") or st.get("date"),
+                    "added_on": ((e.get("extendedProperties") or {}).get("private") or {}).get(MARK, "")})
+    return out
+
+def added_today():
+    return [e for e in events({"privateExtendedProperty": "%s=%s" % (MARK, today)}) if e.get("added_on") == today]
+
+def read_input(cap):
+    raw = sys.stdin.read(cap + 1)
+    if len(raw) > cap:
+        die("input larger than %d characters" % cap, 2)
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        obj = None
+    if not isinstance(obj, dict):
+        die("stdin must be one JSON object (see the header)", 2)
+    return obj
+
+def emit(obj):
+    print(json.dumps(obj, ensure_ascii=False))
+
+if cmd == "check":
+    out = {"subject_today": subject, "recipients": len(recipients()) if conf.get("BRIEF_TO") else 0,
+           "brief_sent_today": already_sent(), "calendar": "primary" if cal_id == "primary" else "configured",
+           "title_prefixes": len(titles),
+           "events_added_today": len(added_today()), "events_cap": cap}
+    if not DRY:
+        tok = token(conf, "act")
+        out["scopes"] = sorted(call(tok, "https://oauth2.googleapis.com/tokeninfo", {"access_token": tok}).get("scope", "").split())
+    json.dump(out, sys.stdout, indent=1); print()
+    sys.exit(0)
+
+if cmd == "send-brief":
+    to = recipients()
+    body = read_input(HTML_CAP + TEXT_CAP + 4096)
+    html, text = body.get("html"), body.get("text")
+    if not isinstance(html, str) or not isinstance(text, str) or not html.strip() or not text.strip():
+        die("html and text must both be non-empty strings", 2)
+    if len(html) > HTML_CAP or len(text) > TEXT_CAP:
+        die("message too large (html cap %d, text cap %d characters)" % (HTML_CAP, TEXT_CAP), 2)
+    low = html.lower()
+    if not low.lstrip().startswith("<"):
+        die("html must be markup", 2)
+    # Nothing that makes a mail client fetch or run anything: a planted instruction
+    # in the mail the job reads could otherwise put data into an image URL.
+    f = Fetches(); f.feed(html); f.close()
+    if "@import" in low or "<!--" in low:
+        f.found.append("@import or an HTML comment")
+    if f.found:
+        die("html may not contain %s: the brief must open without fetching anything" % ", ".join(sorted(set(f.found))[:8]), 2)
+    if already_sent():
+        die("today's brief (%s) is already in Sent; not sending it again" % subject, 6)
+    msg = EmailMessage()
+    msg["To"] = ", ".join(formataddr(("", a)) for a in to)
+    msg["Subject"] = subject
+    msg.set_content(text)
+    msg.add_alternative(html, subtype="html")
+    if DRY:
+        with open(DRY, "wb") as f:
+            f.write(msg.as_bytes())
+        emit({"sent": False, "dry_run": True, "subject": subject, "recipients": len(to)}); sys.exit(0)
+    res = call(token(conf, "act"), SEND_URL, post={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()})
+    emit({"sent": True, "id": res.get("id"), "subject": subject, "recipients": len(to)}); sys.exit(0)
+
+# add-event
+ev = read_input(8000)
+title, location, desc = ev.get("title"), ev.get("location") or "", ev.get("description") or ""
+if not isinstance(title, str) or not title.strip() or len(title) > 120 or any(c in title for c in "\r\n"):
+    die("title must be one line of 1 to 120 characters", 2)
+if not titles:
+    die("CAL_TITLES in %s allows no titles, so no event can be added" % CONF, 3)
+if not any(title.startswith(p) for p in titles):
+    die("title %r does not start with a prefix the config allows" % title, 2)
+if not isinstance(location, str) or not isinstance(desc, str) or len(location) > 200 or len(desc) > 1000:
+    die("location (200) or description (1000) is too long, or not a string", 2)
+try:
+    start = datetime.datetime.fromisoformat(ev["start"]); end = datetime.datetime.fromisoformat(ev["end"])
+except (KeyError, TypeError, ValueError):
+    die("start and end must be ISO 8601 times with an offset, e.g. 2026-12-19T11:00:00-05:00", 2)
+if start.tzinfo is None or end.tzinfo is None:
+    die("start and end need a UTC offset", 2)
+if not (now <= start <= now + datetime.timedelta(days=120)):
+    die("start must be between now and 120 days out", 2)
+if not (start < end <= start + datetime.timedelta(hours=4)):
+    die("end must be after start, and at most 4 hours later", 2)
+for e in events({"timeMin": (start - datetime.timedelta(hours=12)).isoformat(),
+                 "timeMax": (end + datetime.timedelta(hours=12)).isoformat()}):
+    try:
+        same = datetime.datetime.fromisoformat(e["start"]) == start
+    except (KeyError, TypeError, ValueError):
+        same = False
+    if e.get("summary") == title and same:
+        die("%r at %s is already on the calendar; not adding it again" % (title, start.isoformat()), 6)
+if len(added_today()) >= cap:
+    die("already added %d events today, the most CAL_MAX_PER_DAY allows" % cap, 7)
+z = str(tz)
+event = {"summary": title, "location": location, "description": desc,
+         "start": {"dateTime": start.isoformat(), "timeZone": z}, "end": {"dateTime": end.isoformat(), "timeZone": z},
+         "extendedProperties": {"private": {MARK: today}}}
+if DRY:
+    with open(DRY, "w", encoding="utf-8") as f:
+        json.dump(event, f)
+    emit({"added": False, "dry_run": True, "title": title, "start": start.isoformat()}); sys.exit(0)
+res = call(token(conf, "act"), CAL_BASE + urllib.parse.quote(cal_id, safe="") + "/events?sendUpdates=none", post=event)
+emit({"added": True, "id": res.get("id"), "title": title, "start": start.isoformat()})
+PY
+)"
+exec python3 -I -c "$PYSRC" "$1" "$CONF"

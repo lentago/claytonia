@@ -28,8 +28,9 @@
 #
 # The key is root's (#177). gh-token is also the token broker: run as the agent user,
 # which cannot read the key, it runs itself again as root through the one sudoers
-# rule that user has (`claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token`,
-# held by cr-harden), naming the profile and repo explicitly because sudo drops
+# rule that user has (`claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token,
+# /opt/claude-runner/bin/household-act`, held by cr-harden; the second command is
+# the household broker, ADR-0011), naming the profile and repo explicitly because sudo drops
 # GH_REPO with the rest of the environment. The agent can still ask for any profile
 # on any repo while it runs; what it can no longer do is take the key away.
 # As root nothing from the caller is trusted: the path seams below are ignored, PATH

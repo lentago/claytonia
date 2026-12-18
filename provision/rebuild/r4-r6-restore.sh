@@ -25,7 +25,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-echo ">>> R-4 secrets (token.env, google.env and the peer-runtime files 640 root:claude; gh-app.* 600 root:root, #177)"
+echo ">>> R-4 secrets (token.env, google.env and the peer-runtime files 640 root:claude; gh-app.* and household.env 600 root:root, #177, ADR-0011)"
 for f in token.env google.env; do
   pct push "$ID" "$D/$f" "/etc/claude-runner/$f" --perms 640 --user 0 --group "$G"
 done
@@ -37,19 +37,21 @@ done
 for f in gh-app.env gh-app.pem; do
   pct push "$ID" "$D/$f" "/etc/claude-runner/$f" --perms 600 --user 0 --group 0
 done
+# The household token (ADR-0011) goes back only if R-2 staged it.
+[ -f "$D/household.env" ] && pct push "$ID" "$D/household.env" /etc/claude-runner/household.env --perms 600 --user 0 --group 0
 pct push "$ID" "$D/alloy-transcript" /etc/default/alloy-transcript --perms 640 --user 0 --group "$G"
 
 echo ">>> R-4b the image's blanket sudoers rule must be gone before the worker can claim (#177)"
 # cr-harden (cron, every minute) narrows it; the NAS mount below is what lets the
 # worker claim jobs, so it waits for that, up to 2 minutes.
-RULE='claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token'
+RULE='claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token, /opt/claude-runner/bin/household-act'
 for _ in $(seq 1 24); do
   [ "$(pct exec "$ID" -- grep -v '^#' /etc/sudoers.d/claude)" = "$RULE" ] && break
   sleep 5
 done
 [ "$(pct exec "$ID" -- grep -v '^#' /etc/sudoers.d/claude)" = "$RULE" ] \
   || { echo "sudoers not narrowed after 2 min (cr-harden has not run): stopping before the NAS mount" >&2; exit 1; }
-echo "sudoers: only the broker rule"
+echo "sudoers: only the two brokers"
 
 echo ">>> R-5 NAS bind mount + host drop-in"
 pct set "$ID" -mp0 /mnt/neptune-lentago/claude-jobs,mp=/srv/jobs

@@ -437,8 +437,9 @@ owned by kalmia's Terraform, not this repo's — products own their own capacity
   **The App key is root's, and the agent user has no root (#177).** `gh-app.pem` and
   `gh-app.env` are `root:root 0600`. `gh-token` is also the token broker: run as
   `claude`, it cannot read the key, so it runs itself again through the one sudoers
-  rule that user has, `claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token`,
-  naming the profile and repo explicitly (sudo drops `GH_REPO`). Run as root it trusts
+  rule that user has, `claude ALL=(root) NOPASSWD: /opt/claude-runner/bin/gh-token,
+  /opt/claude-runner/bin/household-act` (the second command is the household broker
+  below), naming the profile and repo explicitly (sudo drops `GH_REPO`). Run as root it trusts
   nothing from its caller: the path seams are ignored, `PATH` and `HOME` are fixed,
   curl skips any `.curlrc`, and `gh-app.env` is parsed for its two numbers, never
   sourced. sudo logs each mint (user, profile, repo) to the auth journal.
@@ -485,6 +486,18 @@ owned by kalmia's Terraform, not this repo's — products own their own capacity
   `PATH`); `google-read check` shows the account and scopes. Any job can use it;
   the trade-off is in [ADR-0010](docs/adr/0010-read-only-google-credential-on-workers.md).
 
+- **Household actions (write, ADR-0011)**: `/etc/claude-runner/household.env`,
+  `root:root 0600`, holds a second Google token with `gmail.send` and
+  `calendar.events` only, minted with `bin/google-auth --household`, plus the
+  settings that bound it: the brief's recipients, the one calendar, and the event
+  title prefixes allowed. No job can read it. Jobs reach it through
+  `household-act`, which runs itself as root through the same sudoers rule as
+  `gh-token` and does two things: `send-brief` (today's brief, to the configured
+  recipients, once a day, checked against Sent mail, with nothing in it that a mail
+  client would fetch) and `add-event` (one calendar,
+  allowed titles, no guests, no notices, a few a day). `household-act check` shows
+  the token's scopes and today's counts without naming any address.
+
 - **Gemini (peer runtime, #166/#170)**: `/etc/claude-runner/gemini.env` sets Vertex AI
   (`GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION=global`)
   and `GOOGLE_APPLICATION_CREDENTIALS=/etc/claude-runner/gemini-sa.json`, the key of a
@@ -504,9 +517,9 @@ owned by kalmia's Terraform, not this repo's — products own their own capacity
   cap of its own: until #173, the usage limit on the key's OpenAI project bounds what a
   job can spend.
 
-Secrets (`token.env`, `gh-app.pem`, `google.env`, and the peer-runtime files
-`gemini.env`, `gemini-sa.json` and `codex.env`) live on the workers, never in this repo.
-`gh-app.pem` and `gh-app.env` are `root:root 0600`. The rest are `root:claude 0640`,
+Secrets (`token.env`, `gh-app.pem`, `google.env`, `household.env`, and the peer-runtime
+files `gemini.env`, `gemini-sa.json` and `codex.env`) live on the workers, never in this repo.
+`gh-app.pem`, `gh-app.env` and `household.env` are `root:root 0600`. The rest are `root:claude 0640`,
 because the agent's CLI and `google-read` read them as `claude`. Each runtime adapter
 sources only its own file (#166). The rebuild runbook carries them across a rebuild
 (`provision/README.md` § Rebuilding a worker).
@@ -552,6 +565,7 @@ count(max by (worker) (count_over_time({job="claude_runner"} | json | event="wor
 bin/         the runner: run-job, process-inbox, cr-submit, cr-newproject, cr-emit,
              gh-token, gh-credential-helper, claude-set-token, cr-schedule (scheduled
              jobs), cr-automerge (ADR-0009 gate), google-read / google-auth (ADR-0010),
+             household-act (the household write broker, ADR-0011),
              cr-harden (the sudoers rule and the App key's mode, #177)
 systemd/     claude-inbox.{service,timer} (poll), claude-heartbeat.{service,timer},
              transcript-shipper-sync.{service,timer}, and zero-length mask files for
