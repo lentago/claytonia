@@ -153,7 +153,12 @@ A schedule is data on the NAS, not a crontab line. Give a spec in
 cron runs `cr-schedule` every minute on every worker. Each run of a schedule is
 claimed by `mkdir` on the NAS, so exactly one worker queues it, and the schedule
 survives any worker being down. A slot up to `catchup_min` minutes late still
-fires once; DST is handled by the `tz`. `"enabled": false` pauses a spec. The
+fires once; DST is handled by the `tz`. `"enabled": false` pauses a spec.
+`"when_exists": "sources/scans/new/*"` makes a slot fire only when that pattern,
+read from the share's root, matches something. A dotfile and a `*.partial` or
+`*.tmp` name never count, and no part of the pattern may start with a dot. An
+empty slot is left unclaimed, so a file that arrives inside the catch-up window
+still gets its run. The
 queued copy carries `submitter: schedule:<name>`. `automerge` names a rule from
 the target repo's `.claytonia/automerge.json` (ADR-0009); without it the PR waits
 for a human like any other. `cr-automerge` arms the head it evaluated and no other

@@ -12,6 +12,13 @@
 #                  a worker reboot or a slow minute doesn't drop the run; only
 #                  the most recent due slot is ever caught up, never a backlog
 #   "enabled":     false pauses it without deleting it
+#   "when_exists": a path pattern under the share (* ? [..], relative to its
+#                  root, e.g. "sources/scans/new/*"). A due slot is queued only
+#                  when something matches. Dotfiles and *.partial / *.tmp
+#                  names never count, and no part of the pattern may start
+#                  with a dot. With nothing there the slot is left unclaimed,
+#                  so it can still fire inside its catch-up window when a
+#                  file arrives (#265)
 # Specs without "schedule" are ignored here (cr-submit -f still queues them).
 #
 # The claim is mkdir of scheduled/.claims/<name>/<local wall-clock slot>: mkdir
@@ -30,7 +37,7 @@ set -uo pipefail
 JOBS_ROOT="${JOBS_ROOT:-/srv/jobs}"
 [ -d "$JOBS_ROOT/scheduled" ] || exit 0
 exec python3 - "$JOBS_ROOT" <<'PY'
-import datetime, json, os, re, shutil, sys
+import datetime, glob, json, os, re, shutil, sys
 from zoneinfo import ZoneInfo
 
 root = sys.argv[1]
@@ -84,6 +91,19 @@ def matches(c, t):
     if c["dom_star"] or c["dow_star"]:
         return dom_ok and dow_ok
     return dom_ok or dow_ok
+
+def waiting(pattern):
+    """Whether anything on the share matches a spec's when_exists pattern."""
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise ValueError("need a path pattern")
+    parts = pattern.replace("\\", "/").split("/")
+    if parts[0] == "" or any(p.startswith(".") for p in parts):
+        raise ValueError("must be relative to the share, with no part starting with a dot")
+    for hit in glob.iglob(os.path.join(glob.escape(root), pattern)):
+        # The queue's own rule: a name still being written is not there yet.
+        if not hit.endswith((".partial", ".tmp")):
+            return True
+    return False
 
 def queue(name, spec, slot):
     job = dict(spec)
@@ -152,6 +172,17 @@ for fn in names:
         prune(name, now)
         continue
     slot = local.strftime("%Y%m%dT%H%M")
+    if "when_exists" in spec:
+        # Checked before the claim: an empty slot stays unclaimed, so a file
+        # that arrives inside the catch-up window still gets its run.
+        try:
+            ready = waiting(spec["when_exists"])
+        except ValueError as e:
+            log("skip %s: bad when_exists (%s)" % (fn, e))
+            continue
+        if not ready:
+            prune(name, now)
+            continue
     claim = os.path.join(claims_dir, name, slot)
     try:
         os.makedirs(os.path.dirname(claim), exist_ok=True)
