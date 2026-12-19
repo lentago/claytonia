@@ -129,3 +129,50 @@ queued() { find "$JOBS_ROOT/inbox" -maxdepth 1 -name '*.json' | wc -l | tr -d ' 
   tick 2026-10-28T10:01:00Z
   [ "$(queued)" -eq 2 ]
 }
+
+@test "when_exists holds a due slot until something matches, then fires it once (#265)" {
+  spec filing '{"prompt":"p","schedule":"0 * * * *","tz":"UTC","catchup_min":10,"when_exists":"sources/scans/new/*"}'
+  mkdir -p "$JOBS_ROOT/sources/scans/new"
+  tick 2026-10-28T10:00:00Z
+  [ "$(queued)" -eq 0 ]
+  [ ! -d "$JOBS_ROOT/scheduled/.claims/filing/20261028T1000" ]
+  : > "$JOBS_ROOT/sources/scans/new/.incoming"       # a dotfile is not work
+  tick 2026-10-28T10:01:00Z
+  [ "$(queued)" -eq 0 ]
+  : > "$JOBS_ROOT/sources/scans/new/a.jpg"
+  run tick 2026-10-28T10:04:00Z                       # late, inside the window
+  [[ "$output" == *"queued filing slot 20261028T1000 (4 min late)"* ]]
+  tick 2026-10-28T10:05:00Z
+  [ "$(queued)" -eq 1 ]
+  [ "$(jq -r .when_exists "$(find "$JOBS_ROOT/inbox" -name '*.json')")" = "sources/scans/new/*" ]
+}
+
+@test "a file that arrives after the catch-up window waits for the next slot (#265)" {
+  spec filing '{"prompt":"p","schedule":"0 * * * *","tz":"UTC","catchup_min":10,"when_exists":"sources/scans/new/*"}'
+  mkdir -p "$JOBS_ROOT/sources/scans/new"
+  tick 2026-10-28T10:00:00Z
+  : > "$JOBS_ROOT/sources/scans/new/a.jpg"
+  tick 2026-10-28T10:30:00Z
+  [ "$(queued)" -eq 0 ]
+  tick 2026-10-28T11:00:00Z
+  [ "$(queued)" -eq 1 ]
+}
+
+@test "a when_exists that leaves the share queues nothing and doesn't stop the rest (#265)" {
+  : > "$TEST_TMP/outside"
+  spec abs "$(jq -cn --arg p "$TEST_TMP/outside" '{prompt:"p",schedule:"* * * * *",when_exists:$p}')"
+  spec up '{"prompt":"p","schedule":"* * * * *","when_exists":"../outside"}'
+  spec mid '{"prompt":"p","schedule":"* * * * *","when_exists":"sources/../../outside"}'
+  spec empty '{"prompt":"p","schedule":"* * * * *","when_exists":""}'
+  spec num '{"prompt":"p","schedule":"* * * * *","when_exists":7}'
+  spec good '{"prompt":"p","schedule":"* * * * *"}'
+  run tick 2026-10-28T10:00:00Z
+  [ "$status" -eq 0 ]
+  [ "$(queued)" -eq 1 ]
+  [[ "$output" == *"skip abs.json: bad when_exists"* ]]
+  [[ "$output" == *"skip up.json: bad when_exists"* ]]
+  [[ "$output" == *"skip mid.json: bad when_exists"* ]]
+  [[ "$output" == *"skip empty.json: bad when_exists"* ]]
+  [[ "$output" == *"skip num.json: bad when_exists"* ]]
+  [[ "$output" == *"queued good slot"* ]]
+}
