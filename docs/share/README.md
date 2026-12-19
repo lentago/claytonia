@@ -90,8 +90,9 @@ spec. The queued copy carries `"submitter": "schedule:<name>"`.
 
 A spec with `"when_exists": "sources/scans/new/*"` fires a due slot only when that
 pattern matches something on the share. The pattern is read from the share's root,
-and a dotfile never counts. Use it for a job that only has work when another
-system has left files here.
+and no part of it may start with a dot. A dotfile and a `*.partial` or `*.tmp` name
+never count, so a writer can stage a file under either kind of name. Use it for a
+job that only has work when another system has left files here.
 
 ## Other folders
 

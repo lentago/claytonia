@@ -137,6 +137,8 @@ queued() { find "$JOBS_ROOT/inbox" -maxdepth 1 -name '*.json' | wc -l | tr -d ' 
   [ "$(queued)" -eq 0 ]
   [ ! -d "$JOBS_ROOT/scheduled/.claims/filing/20261028T1000" ]
   : > "$JOBS_ROOT/sources/scans/new/.incoming"       # a dotfile is not work
+  : > "$JOBS_ROOT/sources/scans/new/a.jpg.partial"   # nor is a file still being written
+  : > "$JOBS_ROOT/sources/scans/new/b.tmp"
   tick 2026-10-28T10:01:00Z
   [ "$(queued)" -eq 0 ]
   : > "$JOBS_ROOT/sources/scans/new/a.jpg"
@@ -163,6 +165,9 @@ queued() { find "$JOBS_ROOT/inbox" -maxdepth 1 -name '*.json' | wc -l | tr -d ' 
   spec abs "$(jq -cn --arg p "$TEST_TMP/outside" '{prompt:"p",schedule:"* * * * *",when_exists:$p}')"
   spec up '{"prompt":"p","schedule":"* * * * *","when_exists":"../outside"}'
   spec mid '{"prompt":"p","schedule":"* * * * *","when_exists":"sources/../../outside"}'
+  mkdir -p "$JOBS_ROOT/sources/.staging" && : > "$JOBS_ROOT/sources/.staging/a" && : > "$JOBS_ROOT/sources/.hidden"
+  spec dotdir '{"prompt":"p","schedule":"* * * * *","when_exists":"sources/.staging/*"}'
+  spec dotfile '{"prompt":"p","schedule":"* * * * *","when_exists":"sources/.hidden"}'
   spec empty '{"prompt":"p","schedule":"* * * * *","when_exists":""}'
   spec num '{"prompt":"p","schedule":"* * * * *","when_exists":7}'
   spec good '{"prompt":"p","schedule":"* * * * *"}'
@@ -172,6 +177,8 @@ queued() { find "$JOBS_ROOT/inbox" -maxdepth 1 -name '*.json' | wc -l | tr -d ' 
   [[ "$output" == *"skip abs.json: bad when_exists"* ]]
   [[ "$output" == *"skip up.json: bad when_exists"* ]]
   [[ "$output" == *"skip mid.json: bad when_exists"* ]]
+  [[ "$output" == *"skip dotdir.json: bad when_exists"* ]]
+  [[ "$output" == *"skip dotfile.json: bad when_exists"* ]]
   [[ "$output" == *"skip empty.json: bad when_exists"* ]]
   [[ "$output" == *"skip num.json: bad when_exists"* ]]
   [[ "$output" == *"queued good slot"* ]]

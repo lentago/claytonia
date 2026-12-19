@@ -14,9 +14,11 @@
 #   "enabled":     false pauses it without deleting it
 #   "when_exists": a path pattern under the share (* ? [..], relative to its
 #                  root, e.g. "sources/scans/new/*"). A due slot is queued only
-#                  when something matches; dotfiles never match. With nothing
-#                  there the slot is left unclaimed, so it can still fire
-#                  inside its catch-up window when a file arrives (#265)
+#                  when something matches. Dotfiles and *.partial / *.tmp
+#                  names never count, and no part of the pattern may start
+#                  with a dot. With nothing there the slot is left unclaimed,
+#                  so it can still fire inside its catch-up window when a
+#                  file arrives (#265)
 # Specs without "schedule" are ignored here (cr-submit -f still queues them).
 #
 # The claim is mkdir of scheduled/.claims/<name>/<local wall-clock slot>: mkdir
@@ -95,10 +97,12 @@ def waiting(pattern):
     if not isinstance(pattern, str) or not pattern.strip():
         raise ValueError("need a path pattern")
     parts = pattern.replace("\\", "/").split("/")
-    if parts[0] == "" or ".." in parts:
-        raise ValueError("must be relative to the share, with no ..")
-    for _ in glob.iglob(os.path.join(glob.escape(root), pattern)):
-        return True
+    if parts[0] == "" or any(p.startswith(".") for p in parts):
+        raise ValueError("must be relative to the share, with no part starting with a dot")
+    for hit in glob.iglob(os.path.join(glob.escape(root), pattern)):
+        # The queue's own rule: a name still being written is not there yet.
+        if not hit.endswith((".partial", ".tmp")):
+            return True
     return False
 
 def queue(name, spec, slot):
