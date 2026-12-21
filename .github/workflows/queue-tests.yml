@@ -15,10 +15,6 @@ on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
 
-# Reads the checkout and nothing else.
-permissions:
-  contents: read
-
 # A push to the PR replaces the run for the commit it supersedes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

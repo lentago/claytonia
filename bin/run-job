@@ -435,7 +435,9 @@ start=$(date -u +%s)
 # not end the `sleep` it waits on: the leftover keeps run-job's stdout open for the
 # rest of its 10s, and a caller reading that pipe to its end (bats' `run`, a $(...))
 # waits with it (#267). _nap's sleep is one the subshell's TERM trap can end. An emit
-# in flight is left to finish, as before.
+# in flight is left to finish, as before. Nothing else runs in the foreground of
+# either subshell: bash holds a trap until a foreground command returns, so a slow
+# one would hold up the `wait` on the subshell that follows the kill.
 nap=""
 _nap() { sleep "$1" & nap=$!; wait "$nap"; nap=""; }
 _nap_end() { [ -n "$nap" ] && kill "$nap" 2>/dev/null; exit 0; }
@@ -450,7 +452,11 @@ hb_pid=$!
 lk_pid=""
 if [ -n "$live_dir" ]; then
   ( trap _nap_end TERM
-    while :; do live_link; r=$?; [ "$r" -eq 0 ] && break; [ "$r" -eq 3 ] && exit 0; _nap 2; done
+    while :; do
+      # The trap ends a look in flight too, so a slow live-session call makes no late link.
+      live_link & nap=$!; wait "$nap"; r=$?; nap=""
+      [ "$r" -eq 0 ] && break; [ "$r" -eq 3 ] && exit 0; _nap 2
+    done
     while :; do _nap 10; touch "$live_dir" 2>/dev/null; done ) &
   lk_pid=$!
 fi
