@@ -15,9 +15,15 @@ on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
 
+# A push to the PR replaces the run for the commit it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   queue-core:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
